@@ -26,5 +26,5 @@
 #pragma once
 
 #define FW_VERSION_BASE  "v0.2.0"
-#define FW_VERSION_DTG   "261958ROCT26"
+#define FW_VERSION_DTG   "211607RDEC26"
 #define FW_VERSION       FW_VERSION_BASE "_" FW_VERSION_DTG
