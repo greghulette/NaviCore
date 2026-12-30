@@ -468,6 +468,17 @@ commentLabel, category`, plus routing metadata (`class`, `nativeWrapper`,
 `ncDecodeCommand()` reverses it so an existing action re-opens in the picker instead of
 appearing as opaque text.
 
+**Where a freshly picked device command goes** (`_cmdlibResolveAction`, device branch), first of: a port the
+command names (`defaultPort`); **where that device was put last time** (`_ncDeviceHomeOf`, below), while that place
+still exists; **the device on the mesh as a node of its own** — a WDP client whose alias is one of the board's device
+labels (`NC_BOARD_DEVICE_LABELS`: an Uppity Spinner is `Uppity Spinner` or `Periscope`) or a custom board's
+`aliasMatch` — as a unicast to its id (`_cmdlibMeshDeviceDest`); the first WCB port labelled for it
+(`_cmdlibLabelDest`); the first WCB's Serial 1. A custom board that delivers by unicast (`deliver: "wcb"`) takes its
+remembered client before `_cmdlibAliasDest`. **A "Send to" changed on a row** whose command decodes to a library device
+is remembered for that device (`_cmdlibRememberRowDest`): `W<w>S<p>`, a client's `W<n>`, or this controller's `S3`-`S5`,
+never a broadcast. The WCB Wizard's sequence builder reads and writes the same key with the same rules
+(`seq-builder.js sbHomeOf`, `sbMeshDeviceDest`), so a device placed in either tool is placed in both.
+
 Users can add **private boards**, stored in `localStorage` and pushable to the droid's
 `/cmdlib.json` — small libraries over `SET_CMDLIB`, large ones over the bulk-transfer path
 (`_bulk*`). The droid stores the JSON opaquely; only size + FNV-1a hash are interpreted, so
@@ -724,6 +735,7 @@ without a word. With no board's config yet, the tool's own maxima apply.
 | `rc_fw_branch` | **Dev only** — flash from a non-`main` branch |
 | `navicore-cfg-creds-v1` | Cloud-backup username + password, **plaintext**, only when "remember on this device" is ticked |
 | `nc_cmdlib_custom_v1` | Private command-library boards — the edit buffer and the bridge-mode store (see below) |
+| `wcb_device_home_v1` | Where each library device was last put (`{ <board id>: { to, at } }`, §6), shared with the WCB Wizard's sequence builder. Only a default for a fresh pick, shown on the row before Apply |
 | theme key | Light/dark choice |
 | `navicore-wcb-profiles-v1`, `rc_maestro_channels` | **Dormant.** Pre-config stores, no longer read; left in place so un-migrated data stays recoverable |
 
@@ -942,6 +954,7 @@ as the code. Page body stays present-tense; history lives here.
 
 | Date | Commit | Change |
 |---|---|---|
+| 2026-12-30 | — | **A device on the mesh gets its commands; a device's place is remembered** (§6, §8). A freshly picked device command goes to the device itself when it is a mesh client whose alias is one of its board's device labels (the Uppity Spinner: a unicast to its id), and before that to wherever that device was last put: a "Send to" changed on a row is kept per library board in `wcb_device_home_v1`, the key the WCB Wizard's sequence builder shares. A re-picked command on a row sent to a client keeps that client. Greg: "there is now an uppity spinner that is part of the wcb mesh. I want to autoroute to that"; "remembering a location for a device after I choose it the first time". |
 | 2026-10-26 | — | **The time on an action's line is typed into** (§7b): click it and type the delay (ms, or with a unit: 1.5s, 2m, 1:30), ↑ / ↓ to step; Enter or leaving it sets the row's delay and the row goes where it fires; Escape keeps it. It no longer opens the row. |
 | 2026-10-26 | — | **A click on the timeline adds an action** (§7b), as its + pointer says; it took a double click. The second click of a double click adds nothing more, and does not close the command library the first opened (the library's backdrop closes it on a single click only); the click that ends a dot's drag adds nothing. |
 | 2026-10-26 | — | **A typed routing prefix is the destination** (§9): `;W<n>;S<p>` / `;W<n>,` / `;W<n>;` at the front of a wire command moves into the row's WCB and Serial dropdowns when the field is left or on a paste (`adoptRoute`); a chain stays as typed. |
