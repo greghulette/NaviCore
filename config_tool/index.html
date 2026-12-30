@@ -2728,7 +2728,7 @@
         <img src="../Images/r2logo.png" alt="R2 logo"
              style="width:72px;height:72px;object-fit:contain;opacity:0.9">
         <div style="font-size:11px;color:var(--muted);font-family:var(--mono);letter-spacing:0.3px">
-          NaviCore Config Tool &nbsp;·&nbsp; <span id="footer-dtg">21.16:07.R.DEC.2026</span>
+          NaviCore Config Tool &nbsp;·&nbsp; <span id="footer-dtg">30.13:52.R.DEC.2026</span>
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;flex-wrap:wrap">
@@ -14527,6 +14527,70 @@ function _cmdlibAliasDest(board) {
   return null;
 }
 
+// The mesh CLIENT that IS this board's device, by the alias it advertises over WDP: one of the device labels it is
+// wired under (NC_BOARD_DEVICE_LABELS - an Uppity Spinner is 'Uppity Spinner' or 'Periscope' - or a custom board's
+// labels) or its aliasMatch → { target: "<id>", alias }, or null. A client only: text unicast to a WCB board would be
+// taken as a WCB command, and this controller is never its own device. The device-string twin of _cmdlibAliasDest,
+// for the built-in boards too (Greg, 2026-12-30: "an uppity spinner that is part of the wcb mesh. I want to autoroute
+// to that"). The WCB Wizard's sequence builder makes the same match (seq-builder.js sbMeshDeviceDest).
+function _cmdlibMeshDeviceDest(board) {
+  const want = [...((board && NC_BOARD_DEVICE_LABELS[board.id]) || (board && board.labels) || []),
+                ...((board && Array.isArray(board.aliasMatch) && board.aliasMatch) || [])].map(_ncLabelNorm).filter(Boolean);
+  if (!want.length || typeof wcbAliases === 'undefined' || !Array.isArray(wcbAliases)) return null;
+  const selfId = wcbSelfId || (config.wcbNetwork && config.wcbNetwork.deviceId) || 20;
+  for (let i = 0; i < wcbAliases.length; i++) {
+    const a = String(wcbAliases[i] || '').trim();
+    if (a && i + 1 !== selfId && _ncIsClient(i + 1) && want.includes(_ncLabelNorm(a))) return { target: String(i + 1), alias: a };
+  }
+  return null;
+}
+
+// ── Where a device is, remembered ──────────────────────────────────────────────────────────────────────────────
+// The place someone picked for a device's command, by library board, so the device's next command goes there without
+// being picked again (Greg, 2026-12-30: "remembering a location for a device after I choose it the first time").
+// Shared with the WCB Wizard's sequence builder (seq-builder.js sbHomeOf): both tools are served from one origin, so a
+// device placed in either is placed in both. A place, never a broadcast: 'W<w>S<p>' a WCB's serial port, 'W<n>' a mesh
+// client (the device's own node, by unicast), 'S3'..'S5' this controller's aux port (which the Wizard ignores).
+// Read back only while that place exists here.
+const NC_DEVICE_HOME_KEY = 'wcb_device_home_v1';
+function _ncIsClient(n) { return !!(typeof wcbClients !== 'undefined' && wcbClients && wcbClients[n - 1]); }
+function _ncWcbKnownId(w) {
+  const mask = (typeof wcbKnown !== 'undefined') ? wcbKnown : null;
+  const quantity = wcbQuantity || (config.wcbNetwork && config.wcbNetwork.quantity) || 4;
+  return w >= 1 && w <= 20 && (mask && mask.length ? !!mask[w - 1] : w <= quantity);
+}
+function _ncDeviceHomeValid(to) {
+  let m = /^W(\d+)S([0-5])$/.exec(to || '');
+  if (m) return _ncWcbKnownId(+m[1]) && !_ncIsClient(+m[1]);
+  m = /^W(\d+)$/.exec(to || '');
+  if (m) return _ncIsClient(+m[1]);
+  return /^S\d$/.test(to || '') && serialPorts.some(p => p.v === to);
+}
+function _ncDeviceHomes() {
+  try { const s = localStorage.getItem(NC_DEVICE_HOME_KEY); const o = s ? JSON.parse(s) : null; return (o && typeof o === 'object') ? o : {}; }
+  catch (e) { return {}; }
+}
+function _ncDeviceHomeOf(board) {
+  const h = board && _ncDeviceHomes()[board.id];
+  const to = h && typeof h.to === 'string' ? h.to : '';
+  return _ncDeviceHomeValid(to) ? to : '';
+}
+function _ncRememberDeviceHome(board, to) {
+  if (!board || !board.id || !_ncDeviceHomeValid(to)) return;
+  const all = _ncDeviceHomes();
+  all[board.id] = { to, at: Date.now() };
+  try { localStorage.setItem(NC_DEVICE_HOME_KEY, JSON.stringify(all)); } catch (e) { /* not remembered */ }
+}
+// A "Send to" someone changed on a row whose command is a library device's (a device string, or a custom board that
+// delivers by unicast): that place is where the device's next command goes. dest: the row's destination - 'W<w>S<p>',
+// a WCB or client number (unicast), 'S3'.. (this controller), '0' (a broadcast: not a place, ignored).
+function _cmdlibRememberRowDest(cmdText, dest) {
+  const raw = String(cmdText || '').replace(/^;W\d+;S\d/, '');
+  let d = null; try { d = ncDecodeCommand(raw); } catch (e) {}
+  if (!d || !d.board || !(_cmdlibDestMode(d.board, d.cmd) === 'device' || d.board.deliver === 'wcb')) return;
+  _ncRememberDeviceHome(d.board, /^\d+$/.test(String(dest)) ? 'W' + dest : String(dest || ''));
+}
+
 // Encode a command template + param values → the wire string the WCB receives.
 function ncEncodeCommand(cmd, values) {
   let out = cmd.template || '';
@@ -15275,11 +15339,22 @@ function _cmdlibResolveAction(sel, values, fid) {
     // DroidNet's @A<name> Maestro trigger is read on a WCB's Serial 0, cmdlib/wcb);
     // else auto-route to where a WCB advertises this device's label over WDP; else
     // default to the first WCB · Serial 1.
-    const ld = rowHadCmd ? null : _cmdlibLabelDest(board);
+    // A fresh pick then goes, in order: where this device was put last time (_ncDeviceHomeOf); the device on the mesh
+    // as a node of its own, by unicast (_cmdlibMeshDeviceDest: an Uppity Spinner); the port a WCB labels for it.
+    const ld   = rowHadCmd ? null : _cmdlibLabelDest(board);
+    const kept = rowHadCmd ? ''   : _ncDeviceHomeOf(board);
+    const md   = rowHadCmd ? null : _cmdlibMeshDeviceDest(board);
+    const mK   = /^W(\d+)S(\d)$/.exec(kept);
     const dp = (cmd && cmd.defaultPort != null && /^[0-5]$/.test(String(cmd.defaultPort))) ? String(cmd.defaultPort) : null;
     if (rowHadCmd && mWS)                         action = { type: 'wcb_broadcast', cmd: `;W${mWS[1]};S${mWS[2]}` + wire };
     else if (rowHadCmd && /^S\d$/.test(destsel)) action = { type: 'serial', port: destsel, cmd: wire };
+    else if (rowHadCmd && /^\d+$/.test(destsel) && _ncIsClient(+destsel))
+                                                 action = { type: 'wcb_unicast', target: destsel, cmd: wire };   // a client it was sent to
     else if (dp)                                 action = { type: 'wcb_broadcast', cmd: `;W${_firstKnownWcb()};S${dp}` + wire };
+    else if (mK)                                 action = { type: 'wcb_broadcast', cmd: `;W${mK[1]};S${mK[2]}` + wire };
+    else if (/^W\d+$/.test(kept))                action = { type: 'wcb_unicast', target: kept.slice(1), cmd: wire };
+    else if (/^S\d$/.test(kept))                 action = { type: 'serial', port: kept, cmd: wire };
+    else if (md)                                 action = { type: 'wcb_unicast', target: md.target, cmd: wire };
     else if (ld)                                 action = { type: 'wcb_broadcast', cmd: `;W${ld.wcb};S${ld.port}` + wire };
     else                                         action = { type: 'wcb_broadcast', cmd: `;W${_firstKnownWcb()};S1` + wire };
   } else {
@@ -15291,10 +15366,12 @@ function _cmdlibResolveAction(sel, values, fid) {
     else if (rowHadCmd && /^S\d$/.test(destsel)) action = { type: 'serial', port: destsel, cmd: wire };
     else if (rowHadCmd && /^\d+$/.test(destsel)) action = { type: 'wcb_unicast', target: destsel, cmd: wire };
     else {
+      const kept = (board && board.deliver === 'wcb') ? _ncDeviceHomeOf(board) : '';   // where this device was put last
       const ad  = _cmdlibAliasDest(board);           // live WCB whose ALIAS matches (mesh client, e.g. Leia) — id can float
       const ld  = _cmdlibLabelDest(board);           // else a WCB advertising this device's serial label (WDP)
       const cfg = _cmdlibConfigDest(board, 'wcb');   // else HCR/MP3 configured home, or the board's fixed dest.target
-      if (ad)                     action = { type: 'wcb_unicast', target: ad.target, cmd: wire };
+      if (/^W\d+$/.test(kept))    action = { type: 'wcb_unicast', target: kept.slice(1), cmd: wire };
+      else if (ad)                action = { type: 'wcb_unicast', target: ad.target, cmd: wire };
       else if (ld)                action = { type: 'wcb_unicast', target: String(ld.wcb), cmd: wire };
       else if (cfg && cfg.target) action = { type: 'wcb_unicast', target: cfg.target, cmd: wire };
       else {
@@ -16126,7 +16203,8 @@ function _appendDeviceView(container, action) {
     hint.textContent = d ? `\u{1F4DA} ${d.board.name} · ${d.cmd.name}` : '';
     const mm = /^fields-(.+)-(\d+)$/.exec(fid); if (mm) refreshTierState(mm[1]);
   };
-  devInput.oninput = sync; destSel.onchange = sync;
+  devInput.oninput = sync;
+  destSel.onchange = () => { sync(); _cmdlibRememberRowDest(devInput.value, destSel.value); };   // where its next command goes
   row1.appendChild(makeFieldGroup('Send to', destSel));
   container.appendChild(row1);
   container.appendChild(lenWarn);
@@ -16312,8 +16390,9 @@ function _appendCommandView(container, action) {
       const prevP = toClient ? 'auto' : portSel.value;
       portSel.innerHTML = _portOptionsHtml(nw, prevP);
       sync();
+      _cmdlibRememberRowDest(document.getElementById(fid + '-cmd')?.value, destHidden.value);
     };
-    portSel.onchange = sync;
+    portSel.onchange = () => { sync(); _cmdlibRememberRowDest(document.getElementById(fid + '-cmd')?.value, destHidden.value); };
     sync();   // initialise the hidden inputs to match the shown dropdowns
 
     // A routing prefix typed or pasted into the command is where it goes: ";W2;S3testing" puts WCB 2 / Serial 3 in
